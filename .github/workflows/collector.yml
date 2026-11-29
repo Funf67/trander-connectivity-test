@@ -1,6 +1,8 @@
 name: Public market collector
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '3 * * * *'
 permissions: {}
 concurrency:
   group: public-market-collector
