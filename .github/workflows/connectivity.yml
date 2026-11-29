@@ -1,0 +1,55 @@
+name: Public market connectivity test
+on:
+  push:
+    paths:
+      - .github/workflows/connectivity.yml
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Public market coverage
+        type: choice
+        default: smoke
+        options:
+          - smoke
+          - all
+permissions: {}
+concurrency:
+  group: public-market-connectivity
+  cancel-in-progress: false
+jobs:
+  connectivity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Test official public candle endpoint
+        env:
+          PROBE_SCOPE: ${{ inputs.scope || 'smoke' }}
+        run: |
+          python3 - <<'PY'
+          import os,json,ssl,time,urllib.request,urllib.error
+          from urllib.parse import urlencode
+          from datetime import datetime,timezone,timedelta
+          symbols=['BTC','ETH','SOL','QQQ','XAU','CL']
+          bars={'1H':('1H',1),'2H':('2H',2),'4H':('4H',4),'12H':('12Hutc',12),'1D':('1Dutc',24),'2D':('2Dutc',48),'3D':('3Dutc',72)}
+          groups=[('BTC','2H')] if os.environ.get('PROBE_SCOPE')!='all' else [(s,b) for s in symbols for b in bars]
+          passed=0
+          for symbol,bar in groups:
+              market_bar,hours=bars[bar]
+              url='https://openapi.okx.com/api/v5/market/candles?'+urlencode({'instId':symbol+'-USDT-SWAP','bar':market_bar,'limit':300})
+              request=urllib.request.Request(url,headers={'Accept':'application/json','User-Agent':'public-market-connectivity/0.1'})
+              try:
+                  with urllib.request.urlopen(request,timeout=20,context=ssl.create_default_context()) as response:
+                      data=json.load(response)
+              except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError) as error:
+                  print(json.dumps({'symbol':symbol,'bar':bar,'ok':False,'http_status':getattr(error,'code',None),'note':'Stopped without automatic retry'}),flush=True)
+                  raise SystemExit(1)
+              rows=data.get('data',[])
+              closed=[row for row in rows if len(row)>=9 and row[8]=='1']
+              now=datetime.now(timezone.utc)
+              ok=data.get('code')=='0' and len(closed)>=60 and all(datetime.fromtimestamp(int(r[0])/1000,timezone.utc)+timedelta(hours=hours)<=now for r in closed)
+              print(json.dumps({'symbol':symbol,'bar':bar,'market_bar':market_bar,'ok':ok,'code':data.get('code'),'confirmed_candles':len(closed)}),flush=True)
+              if not ok:raise SystemExit(1)
+              passed+=1
+              time.sleep(1)
+          print(json.dumps({'passed':passed,'expected':len(groups),'public_data_only':True,'strategy_included':False,'notifications':False}),flush=True)
+          PY
